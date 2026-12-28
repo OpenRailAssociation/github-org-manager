@@ -125,18 +125,18 @@ class GHorg:
         """Convert this dataclass to a pretty-printed output."""
         return dict_to_pretty_string(asdict(self), sensible_keys=["gh_token", "gh_app_private_key"])
 
-    def _resolve_gh_username(self, username: str, teamname: str) -> NamedUser | None:
+    def _resolve_gh_username(self, username: str, teamname: str) -> NamedUser:
         """Turn a username into a proper GitHub user object."""
         try:
             gh_user: NamedUser = self.gh.get_user(username)
         except UnknownObjectException:
-            logging.exception(
+            logging.critical(
                 "The user '%s' configured as member of team '%s' does not "
                 "exist on GitHub. Spelling error or did they rename themselves?",
                 username,
                 teamname,
             )
-            return None
+            sys.exit(1)
 
         return gh_user
 
@@ -217,7 +217,7 @@ class GHorg:
             raise
         return False
 
-    def sync_org_owners(self, dry: bool = False, force: bool = False) -> None:  # noqa: C901
+    def sync_org_owners(self, dry: bool = False, force: bool = False) -> None:
         """Synchronise the organization owners."""
         # Get current and configured owners
         self._get_current_org_owners()
@@ -246,42 +246,42 @@ class GHorg:
 
         # Add the missing owners
         for user in owners_add:
-            if gh_user := self._resolve_gh_username(user, "<org owners>"):
-                logging.info("Adding user '%s' as organization owner", gh_user.login)
-                self.stats.add_owner(gh_user.login)
-                if not dry:
-                    self.org.add_to_members(gh_user, "admin")
+            gh_user = self._resolve_gh_username(user, "<org owners>")
+            logging.info("Adding user '%s' as organization owner", gh_user.login)
+            self.stats.add_owner(gh_user.login)
+            if not dry:
+                self.org.add_to_members(gh_user, "admin")
 
         # Remove the surplus owners
         for user in owners_remove:
-            if gh_user := self._resolve_gh_username(user, "<org owners>"):
-                logging.info(
-                    "User '%s' is not configured as organization owners. "
-                    "Will make them a normal member",
+            gh_user = self._resolve_gh_username(user, "<org owners>")
+            logging.info(
+                "User '%s' is not configured as organization owners. "
+                "Will make them a normal member",
+                gh_user.login,
+            )
+            self.stats.degrade_owner(gh_user.login)
+            # Handle authenticated user being the same as the one you want to degrade
+            if self._is_user_authenticated_user(gh_user):
+                logging.warning(
+                    "The user '%s' you want to remove from owners is the one you "
+                    "authenticated with. This may disrupt all further operations. "
+                    "Unless you run the program with --force, "
+                    "this operation will not be executed.",
                     gh_user.login,
                 )
-                self.stats.degrade_owner(gh_user.login)
-                # Handle authenticated user being the same as the one you want to degrade
-                if self._is_user_authenticated_user(gh_user):
-                    logging.warning(
-                        "The user '%s' you want to remove from owners is the one you "
-                        "authenticated with. This may disrupt all further operations. "
-                        "Unless you run the program with --force, "
-                        "this operation will not be executed.",
-                        gh_user.login,
+                # Check if user forced this operation
+                if force:
+                    logging.info(
+                        "You called the program with --force, "
+                        "so it will remove yourself from the owners"
                     )
-                    # Check if user forced this operation
-                    if force:
-                        logging.info(
-                            "You called the program with --force, "
-                            "so it will remove yourself from the owners"
-                        )
-                    else:
-                        continue
+                else:
+                    continue
 
-                # Execute the degradation of the owner
-                if not dry:
-                    self.org.add_to_members(gh_user, "member")
+            # Execute the degradation of the owner
+            if not dry:
+                self.org.add_to_members(gh_user, "member")
 
         # Update the current organisation owners
         self._get_current_org_owners()
@@ -600,8 +600,7 @@ class GHorg:
                 # Add user if they haven't been in the team yet
                 if config_user not in current_team_members:
                     # Turn user to GitHub object, trying to find them
-                    if not (gh_user := self._resolve_gh_username(config_user, team.name)):
-                        continue
+                    gh_user = self._resolve_gh_username(config_user, team.name)
 
                     # Do not reinvite user if their invitation is already pending
                     if config_user in open_invitations:
@@ -627,8 +626,7 @@ class GHorg:
                 # Update roles if they differ from old role
                 elif config_role != current_team_members.get(config_user, ""):
                     # Turn user to GitHub object, trying to find them
-                    if not (gh_user := self._resolve_gh_username(config_user, team.name)):
-                        continue
+                    gh_user = self._resolve_gh_username(config_user, team.name)
                     logging.info(
                         "Updating role of '%s' in team '%s' to %s",
                         config_user,
@@ -644,10 +642,7 @@ class GHorg:
                 if current_user not in configured_users:
                     logging.debug("User '%s' not found within configured users", current_user)
                     # Turn user to GitHub object, trying to find them
-                    if not (gh_user := self._resolve_gh_username(current_user, team.name)):
-                        # If the user cannot be found for some reason, log an
-                        # error and skip this loop
-                        continue
+                    gh_user = self._resolve_gh_username(current_user, team.name)
                     if team.has_in_members(gh_user):
                         logging.info(
                             "Removing '%s' from team '%s' as they are not configured",
